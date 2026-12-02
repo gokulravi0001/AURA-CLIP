@@ -1,0 +1,515 @@
+const socket = io();
+
+const els = {
+  botStatusBadge: document.getElementById('botStatusBadge'),
+  setupBanner: document.getElementById('setupBanner'),
+  vcSelect: document.getElementById('vcSelect'),
+  refreshVcBtn: document.getElementById('refreshVcBtn'),
+  joinVcBtn: document.getElementById('joinVcBtn'),
+  leaveVcBtn: document.getElementById('leaveVcBtn'),
+  vcStatusBadge: document.getElementById('vcStatusBadge'),
+  playStateBadge: document.getElementById('playStateBadge'),
+  nowPlayingTitle: document.getElementById('nowPlayingTitle'),
+  nowPlayingMeta: document.getElementById('nowPlayingMeta'),
+  watchVideo: document.getElementById('watchVideo'),
+  videoPlaceholder: document.getElementById('videoPlaceholder'),
+  playPauseBtn: document.getElementById('playPauseBtn'),
+  nextBtn: document.getElementById('nextBtn'),
+  stopBtn: document.getElementById('stopBtn'),
+  syncBtn: document.getElementById('syncBtn'),
+  vcAudioModeToggle: document.getElementById('vcAudioModeToggle'),
+  vcVolumeSlider: document.getElementById('vcVolumeSlider'),
+  uploadForm: document.getElementById('uploadForm'),
+  uploadTitle: document.getElementById('uploadTitle'),
+  dropZone: document.getElementById('dropZone'),
+  dropZoneText: document.getElementById('dropZoneText'),
+  videoFileInput: document.getElementById('videoFileInput'),
+  uploadProgressWrap: document.getElementById('uploadProgressWrap'),
+  uploadProgressFill: document.getElementById('uploadProgressFill'),
+  uploadProgressText: document.getElementById('uploadProgressText'),
+  uploadSubmitBtn: document.getElementById('uploadSubmitBtn'),
+  linkForm: document.getElementById('linkForm'),
+  linkTitle: document.getElementById('linkTitle'),
+  linkUrl: document.getElementById('linkUrl'),
+  searchInput: document.getElementById('searchInput'),
+  mediaList: document.getElementById('mediaList'),
+  libraryCount: document.getElementById('libraryCount'),
+  queueList: document.getElementById('queueList'),
+  queueCount: document.getElementById('queueCount'),
+  toast: document.getElementById('toast'),
+};
+
+let mediaItems = [];
+let currentState = null;
+let selectedFile = null;
+let suppressVideoEvents = false;
+
+function showToast(message) {
+  els.toast.textContent = message;
+  els.toast.classList.remove('hidden');
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => {
+    els.toast.classList.add('hidden');
+  }, 3200);
+}
+
+function formatBytes(bytes) {
+  if (!bytes) return '';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return `${val.toFixed(1)} ${units[idx]}`;
+}
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+async function apiFetch(url, options = {}) {
+  const res = await fetch(url, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+async function loadConfigAndChannels() {
+  try {
+    const cfg = await apiFetch('/api/config');
+    if (!cfg.discordConfigured) {
+      els.setupBanner.classList.remove('hidden');
+    } else {
+      els.setupBanner.classList.add('hidden');
+    }
+  } catch {
+    // ignore
+  }
+  await refreshVoiceChannels();
+}
+
+async function refreshVoiceChannels() {
+  try {
+    const { channels } = await apiFetch('/api/discord/channels');
+    const prev = els.vcSelect.value;
+    els.vcSelect.innerHTML = '<option value="">Select Voice Channel...</option>';
+    for (const ch of channels) {
+      const opt = document.createElement('option');
+      opt.value = `${ch.guildId}|${ch.channelId}`;
+      opt.textContent = `${ch.guildName} — #${ch.channelName} (${ch.memberCount})`;
+      els.vcSelect.appendChild(opt);
+    }
+    if (prev) els.vcSelect.value = prev;
+  } catch {
+    // ignore
+  }
+}
+
+function renderMediaList() {
+  const q = els.searchInput.value.trim().toLowerCase();
+  const filtered = q
+    ? mediaItems.filter((item) => item.title.toLowerCase().includes(q))
+    : mediaItems;
+
+  els.libraryCount.textContent = String(mediaItems.length);
+
+  if (filtered.length === 0) {
+    els.mediaList.innerHTML = `<p class="muted small">${
+      mediaItems.length === 0 ? 'No movies or video links yet. Upload one above!' : 'No matches found.'
+    }</p>`;
+    return;
+  }
+
+  const activeId = currentState?.currentMedia?.id;
+  els.mediaList.innerHTML = filtered
+    .map((item) => {
+      const isCurrent = item.id === activeId;
+      const typeLabel = item.type === 'upload' ? 'Upload' : 'Link';
+      const typeClass = item.type === 'upload' ? 'type-upload' : 'type-link';
+      const detail = item.type === 'upload' ? formatBytes(item.size) : item.url;
+
+      return `
+        <div class="media-item ${isCurrent ? 'active' : ''}">
+          <div class="media-info">
+            <div class="media-title">${escapeHtml(item.title)}</div>
+            <div class="media-meta">
+              <span class="type-pill ${typeClass}">${typeLabel}</span>
+              <span>${escapeHtml(detail)}</span>
+            </div>
+          </div>
+          <div class="media-actions">
+            <button class="btn btn-primary" onclick="playMedia('${item.id}')">Stream</button>
+            <button class="btn btn-ghost" onclick="queueMedia('${item.id}')">+ Queue</button>
+            <button class="btn btn-ghost" onclick="deleteMediaItem('${item.id}')">✕</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function renderQueue() {
+  const queue = currentState?.queue || [];
+  els.queueCount.textContent = String(queue.length);
+
+  if (queue.length === 0) {
+    els.queueList.innerHTML = '<p class="muted small">Queue is empty.</p>';
+    return;
+  }
+
+  els.queueList.innerHTML = queue
+    .map(
+      (item, idx) => `
+      <div class="media-item">
+        <div class="media-info">
+          <div class="media-title">${idx + 1}. ${escapeHtml(item.title)}</div>
+        </div>
+        <button class="btn btn-ghost" onclick="removeQueueItem(${idx})">Remove</button>
+      </div>
+    `
+    )
+    .join('');
+}
+
+function syncVideoElement(state) {
+  const media = state.currentMedia;
+  if (!media) {
+    els.videoPlaceholder.classList.remove('hidden');
+    els.watchVideo.removeAttribute('src');
+    els.watchVideo.load();
+    return;
+  }
+
+  els.videoPlaceholder.classList.add('hidden');
+  const targetSrc = media.streamUrl;
+
+  suppressVideoEvents = true;
+  if (els.watchVideo.getAttribute('data-media-id') !== media.id) {
+    els.watchVideo.setAttribute('data-media-id', media.id);
+    els.watchVideo.src = targetSrc;
+    els.watchVideo.load();
+  }
+
+  const targetTime = state.positionSeconds || 0;
+  const applyPlayback = () => {
+    if (Math.abs((els.watchVideo.currentTime || 0) - targetTime) > 1.5) {
+      try {
+        els.watchVideo.currentTime = targetTime;
+      } catch {
+        // ignore until metadata loads
+      }
+    }
+    if (state.isPlaying) {
+      els.watchVideo.play().catch(() => {
+        // Browser autoplay policy might require user gesture
+      });
+    } else {
+      els.watchVideo.pause();
+    }
+    setTimeout(() => {
+      suppressVideoEvents = false;
+    }, 250);
+  };
+
+  if (els.watchVideo.readyState >= 1) {
+    applyPlayback();
+  } else {
+    els.watchVideo.onloadedmetadata = () => {
+      applyPlayback();
+    };
+  }
+}
+
+function applyState(state) {
+  currentState = state;
+
+  // Bot badge
+  if (state.botReady) {
+    els.botStatusBadge.textContent = `Bot Online: ${state.botTag}`;
+    els.botStatusBadge.className = 'badge badge-ok';
+  } else {
+    els.botStatusBadge.textContent = 'Bot Offline';
+    els.botStatusBadge.className = 'badge badge-warn';
+  }
+
+  // VC badge
+  if (state.vc?.connected) {
+    els.vcStatusBadge.textContent = `VC: #${state.vc.channelName}`;
+    els.vcStatusBadge.className = 'badge badge-ok';
+    els.leaveVcBtn.classList.remove('hidden');
+  } else {
+    els.vcStatusBadge.textContent = 'VC: Disconnected';
+    els.vcStatusBadge.className = 'badge badge-muted';
+    els.leaveVcBtn.classList.add('hidden');
+  }
+
+  // Now playing
+  if (state.currentMedia) {
+    els.nowPlayingTitle.textContent = state.currentMedia.title;
+    els.nowPlayingMeta.textContent =
+      state.currentMedia.type === 'upload'
+        ? 'Streaming uploaded video in Watch Party & Discord VC'
+        : `Streaming link: ${state.currentMedia.url}`;
+    els.playStateBadge.textContent = state.isPlaying ? 'Playing' : 'Paused';
+    els.playStateBadge.className = state.isPlaying ? 'badge badge-ok' : 'badge badge-warn';
+    els.playPauseBtn.textContent = state.isPlaying ? 'Pause' : 'Play';
+    els.playPauseBtn.disabled = false;
+    els.nextBtn.disabled = false;
+    els.stopBtn.disabled = false;
+    els.syncBtn.disabled = false;
+  } else {
+    els.nowPlayingTitle.textContent = 'No Movie or Video Playing';
+    els.nowPlayingMeta.textContent =
+      'Upload a movie or add a video link below, then click Stream Now or use /play in Discord.';
+    els.playStateBadge.textContent = 'Idle';
+    els.playStateBadge.className = 'badge badge-muted';
+    els.playPauseBtn.textContent = 'Play';
+    els.playPauseBtn.disabled = true;
+    els.nextBtn.disabled = true;
+    els.stopBtn.disabled = true;
+    els.syncBtn.disabled = true;
+  }
+
+  els.vcVolumeSlider.value = String(state.volume ?? 0.8);
+
+  syncVideoElement(state);
+  renderMediaList();
+  renderQueue();
+}
+
+// --- Global Actions for Inline Buttons ---
+window.playMedia = async (id) => {
+  try {
+    await apiFetch('/api/player/play', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    });
+    showToast('Started streaming!');
+  } catch (err) {
+    showToast(err.message);
+  }
+};
+
+window.queueMedia = async (id) => {
+  try {
+    const res = await apiFetch('/api/player/queue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    });
+    showToast(res.startedImmediately ? 'Started streaming!' : 'Added to queue!');
+  } catch (err) {
+    showToast(err.message);
+  }
+};
+
+window.deleteMediaItem = async (id) => {
+  try {
+    await apiFetch(`/api/media/${id}`, { method: 'DELETE' });
+    showToast('Deleted from library');
+  } catch (err) {
+    showToast(err.message);
+  }
+};
+
+window.removeQueueItem = async (index) => {
+  try {
+    await apiFetch(`/api/player/queue/${index}`, { method: 'DELETE' });
+  } catch (err) {
+    showToast(err.message);
+  }
+};
+
+// --- Event Listeners ---
+els.refreshVcBtn.addEventListener('click', refreshVoiceChannels);
+
+els.joinVcBtn.addEventListener('click', async () => {
+  const val = els.vcSelect.value;
+  if (!val) {
+    showToast('Select a Voice Channel first');
+    return;
+  }
+  const [guildId, channelId] = val.split('|');
+  try {
+    await apiFetch('/api/discord/join', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ guildId, channelId }),
+    });
+    showToast('Bot joined Voice Channel!');
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+els.leaveVcBtn.addEventListener('click', async () => {
+  await apiFetch('/api/discord/leave', { method: 'POST' });
+  showToast('Bot left Voice Channel');
+});
+
+els.playPauseBtn.addEventListener('click', () => {
+  if (!currentState?.currentMedia) return;
+  socket.emit(currentState.isPlaying ? 'player:pause' : 'player:resume');
+});
+
+els.nextBtn.addEventListener('click', () => socket.emit('player:next'));
+els.stopBtn.addEventListener('click', () => socket.emit('player:stop'));
+
+els.syncBtn.addEventListener('click', async () => {
+  const state = await apiFetch('/api/state');
+  applyState(state);
+  showToast('Synced with server!');
+});
+
+els.vcAudioModeToggle.addEventListener('change', () => {
+  els.watchVideo.muted = els.vcAudioModeToggle.checked;
+});
+
+els.vcVolumeSlider.addEventListener('input', async () => {
+  await apiFetch('/api/player/volume', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ volume: Number(els.vcVolumeSlider.value) }),
+  });
+});
+
+// Sync native video element controls (seek, play, pause) back to server
+els.watchVideo.addEventListener('seeked', () => {
+  if (suppressVideoEvents || !currentState?.currentMedia) return;
+  socket.emit('player:seek', { seconds: els.watchVideo.currentTime });
+});
+
+els.watchVideo.addEventListener('pause', () => {
+  if (suppressVideoEvents || !currentState?.currentMedia) return;
+  if (currentState.isPlaying) {
+    socket.emit('player:pause');
+  }
+});
+
+els.watchVideo.addEventListener('play', () => {
+  if (suppressVideoEvents || !currentState?.currentMedia) return;
+  if (!currentState.isPlaying) {
+    socket.emit('player:resume');
+  }
+});
+
+// Drag & Drop File Upload
+els.dropZone.addEventListener('click', () => els.videoFileInput.click());
+
+els.dropZone.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  els.dropZone.classList.add('dragover');
+});
+
+els.dropZone.addEventListener('dragleave', () => {
+  els.dropZone.classList.remove('dragover');
+});
+
+els.dropZone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  els.dropZone.classList.remove('dragover');
+  if (e.dataTransfer.files?.length) {
+    selectedFile = e.dataTransfer.files[0];
+    els.dropZoneText.innerHTML = `Selected: <strong>${escapeHtml(selectedFile.name)}</strong> (${formatBytes(selectedFile.size)})`;
+  }
+});
+
+els.videoFileInput.addEventListener('change', () => {
+  if (els.videoFileInput.files?.length) {
+    selectedFile = els.videoFileInput.files[0];
+    els.dropZoneText.innerHTML = `Selected: <strong>${escapeHtml(selectedFile.name)}</strong> (${formatBytes(selectedFile.size)})`;
+  }
+});
+
+els.uploadForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (!selectedFile) {
+    showToast('Please choose a video file to upload');
+    return;
+  }
+
+  const formData = new FormData();
+  formData.append('title', els.uploadTitle.value.trim());
+  formData.append('video', selectedFile);
+
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/media/upload');
+
+  els.uploadProgressWrap.classList.remove('hidden');
+  els.uploadSubmitBtn.disabled = true;
+
+  xhr.upload.onprogress = (ev) => {
+    if (ev.lengthComputable) {
+      const pct = Math.round((ev.loaded / ev.total) * 100);
+      els.uploadProgressFill.style.width = `${pct}%`;
+      els.uploadProgressText.textContent = `${pct}%`;
+    }
+  };
+
+  xhr.onload = () => {
+    els.uploadSubmitBtn.disabled = false;
+    els.uploadProgressWrap.classList.add('hidden');
+    els.uploadProgressFill.style.width = '0%';
+
+    if (xhr.status >= 200 && xhr.status < 300) {
+      els.uploadTitle.value = '';
+      els.videoFileInput.value = '';
+      selectedFile = null;
+      els.dropZoneText.innerHTML = 'Drag &amp; drop a movie/video here, or <strong>click to browse</strong>';
+      showToast('Movie/Video uploaded!');
+    } else {
+      const err = JSON.parse(xhr.responseText || '{}');
+      showToast(err.error || 'Upload failed');
+    }
+  };
+
+  xhr.onerror = () => {
+    els.uploadSubmitBtn.disabled = false;
+    els.uploadProgressWrap.classList.add('hidden');
+    showToast('Upload error');
+  };
+
+  xhr.send(formData);
+});
+
+els.linkForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    await apiFetch('/api/media/link', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: els.linkTitle.value.trim(),
+        url: els.linkUrl.value.trim(),
+      }),
+    });
+    els.linkTitle.value = '';
+    els.linkUrl.value = '';
+    showToast('Video link added to library!');
+  } catch (err) {
+    showToast(err.message);
+  }
+});
+
+els.searchInput.addEventListener('input', renderMediaList);
+
+// --- Socket.IO Listeners ---
+socket.on('state:sync', (state) => {
+  applyState(state);
+});
+
+socket.on('media:updated', (items) => {
+  mediaItems = items;
+  renderMediaList();
+});
+
+loadConfigAndChannels();

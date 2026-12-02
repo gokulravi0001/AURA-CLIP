@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Aura Clips — Discord VC Streamer & Watch Party</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="/socket.io/socket.io.js"></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-logo">▶</div>
+          <div>
+            <h1>AURA CLIPS</h1>
+            <p class="subtitle">Upload Movies &amp; Links • Stream in Discord VC + Synced Watch Party</p>
+          </div>
+        </div>
+
+        <div class="status-controls">
+          <div id="botStatusBadge" class="badge badge-warn">Checking Bot...</div>
+          <div class="vc-picker">
+            <select id="vcSelect" aria-label="Discord Voice Channel">
+              <option value="">Select Voice Channel...</option>
+            </select>
+            <button id="refreshVcBtn" class="btn btn-ghost" title="Refresh Voice Channels">↻</button>
+            <button id="joinVcBtn" class="btn btn-primary">Join VC</button>
+            <button id="leaveVcBtn" class="btn btn-danger hidden">Leave VC</button>
+          </div>
+        </div>
+      </header>
+
+      <div id="setupBanner" class="setup-banner hidden">
+        <strong>Discord Bot Token Not Configured:</strong>
+        Copy <code>.env.example</code> to <code>.env</code> and add your <code>DISCORD_TOKEN</code> &amp;
+        <code>DISCORD_CLIENT_ID</code>, then restart the server to enable Discord VC streaming.
+      </div>
+
+      <main class="main-grid">
+        <!-- Synced Watch Party Stage -->
+        <section class="card stage-card">
+          <div class="card-header">
+            <div>
+              <h2 id="nowPlayingTitle">No Movie or Video Playing</h2>
+              <p id="nowPlayingMeta" class="muted">
+                Upload a movie or add a video link below, then click <strong>Stream Now</strong> or use
+                <code>/play</code> in Discord.
+              </p>
+            </div>
+            <div class="stage-badges">
+              <span id="vcStatusBadge" class="badge badge-muted">VC: Disconnected</span>
+              <span id="playStateBadge" class="badge badge-muted">Idle</span>
+            </div>
+          </div>
+
+          <div class="video-wrapper">
+            <video id="watchVideo" controls playsinline></video>
+            <div id="videoPlaceholder" class="video-placeholder">
+              <div class="placeholder-icon">🎬</div>
+              <p>Select a movie or video link from your library to start the Watch Party &amp; VC stream.</p>
+            </div>
+          </div>
+
+          <div class="player-toolbar">
+            <div class="toolbar-left">
+              <button id="playPauseBtn" class="btn btn-primary" disabled>Play</button>
+              <button id="nextBtn" class="btn btn-ghost" disabled>Skip ⏭</button>
+              <button id="stopBtn" class="btn btn-ghost" disabled>Stop ⏹</button>
+              <button id="syncBtn" class="btn btn-ghost" title="Snap video to server time" disabled>Sync ⟲</button>
+            </div>
+            <div class="toolbar-right">
+              <label class="toggle-chip" title="Mute local browser video when listening to bot audio in Discord VC">
+                <input type="checkbox" id="vcAudioModeToggle" />
+                <span>Mute Local Video (Listen in VC)</span>
+              </label>
+              <div class="volume-box">
+                <span>VC Vol</span>
+                <input type="range" id="vcVolumeSlider" min="0" max="1" step="0.05" value="0.8" />
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Upload & Add Links -->
+        <section class="split-grid">
+          <div class="card">
+            <div class="card-header">
+              <h3>Upload Movie / Video</h3>
+            </div>
+            <form id="uploadForm" class="stack-form">
+              <label class="field">
+                <span>Title (optional)</span>
+                <input type="text" id="uploadTitle" placeholder="e.g. Interstellar (1080p)" />
+              </label>
+
+              <div id="dropZone" class="drop-zone">
+                <input type="file" id="videoFileInput" accept="video/*,audio/*,.mkv,.mp4,.webm,.mov,.avi" hidden />
+                <p id="dropZoneText">Drag &amp; drop a movie/video here, or <strong>click to browse</strong></p>
+                <span class="muted small">Supports MP4, MKV, WebM, MOV, AVI (up to 5 GB)</span>
+              </div>
+
+              <div id="uploadProgressWrap" class="progress-wrap hidden">
+                <div class="progress-bar">
+                  <div id="uploadProgressFill" class="progress-fill"></div>
+                </div>
+                <span id="uploadProgressText" class="small muted">0%</span>
+              </div>
+
+              <button type="submit" id="uploadSubmitBtn" class="btn btn-primary">Upload to Library</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Add Movie / Video Link</h3>
+            </div>
+            <form id="linkForm" class="stack-form">
+              <label class="field">
+                <span>Title</span>
+                <input type="text" id="linkTitle" placeholder="e.g. Big Buck Bunny" required />
+              </label>
+              <label class="field">
+                <span>Direct Video / Stream URL</span>
+                <input
+                  type="url"
+                  id="linkUrl"
+                  placeholder="https://example.com/movie.mp4"
+                  required
+                />
+              </label>
+              <p class="muted small">
+                Tip: Direct <code>.mp4</code>, <code>.webm</code>, <code>.mkv</code>, or <code>.m3u8</code> links play
+                both in Discord VC audio and the synced Watch Party video player.
+              </p>
+              <button type="submit" class="btn btn-primary">Save Video Link</button>
+            </form>
+          </div>
+        </section>
+
+        <!-- Library & Queue -->
+        <section class="library-grid">
+          <div class="card">
+            <div class="card-header">
+              <h3>Media Library (<span id="libraryCount">0</span>)</h3>
+              <input type="search" id="searchInput" class="search-input" placeholder="Search movies & links..." />
+            </div>
+            <div id="mediaList" class="media-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Up Next Queue (<span id="queueCount">0</span>)</h3>
+            </div>
+            <div id="queueList" class="queue-list"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+    <script src="/app.js"></script>
+  </body>
+</html>
