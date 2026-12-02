@@ -1,6 +1,13 @@
-const socket = io();
+const DEFAULT_BACKEND = window.location.hostname.includes('netlify.app')
+  ? 'http://localhost:3000'
+  : window.location.origin;
+
+let BACKEND_URL = (localStorage.getItem('aura_backend_url') || DEFAULT_BACKEND).replace(/\/+$/, '');
+let socket = io(BACKEND_URL);
 
 const els = {
+  backendUrlInput: document.getElementById('backendUrlInput'),
+  saveBackendBtn: document.getElementById('saveBackendBtn'),
   botStatusBadge: document.getElementById('botStatusBadge'),
   setupBanner: document.getElementById('setupBanner'),
   vcSelect: document.getElementById('vcSelect'),
@@ -74,7 +81,8 @@ function escapeHtml(str) {
 }
 
 async function apiFetch(url, options = {}) {
-  const res = await fetch(url, options);
+  const fullUrl = url.startsWith('http') ? url : `${BACKEND_URL}${url}`;
+  const res = await fetch(fullUrl, options);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);
@@ -189,7 +197,7 @@ function syncVideoElement(state) {
   }
 
   els.videoPlaceholder.classList.add('hidden');
-  const targetSrc = media.streamUrl;
+  const targetSrc = media.streamUrl.startsWith('http') ? media.streamUrl : `${BACKEND_URL}${media.streamUrl}`;
 
   suppressVideoEvents = true;
   if (els.watchVideo.getAttribute('data-media-id') !== media.id) {
@@ -442,7 +450,7 @@ els.uploadForm.addEventListener('submit', (e) => {
   formData.append('video', selectedFile);
 
   const xhr = new XMLHttpRequest();
-  xhr.open('POST', '/api/media/upload');
+  xhr.open('POST', `${BACKEND_URL}/api/media/upload`);
 
   els.uploadProgressWrap.classList.remove('hidden');
   els.uploadSubmitBtn.disabled = true;
@@ -503,13 +511,30 @@ els.linkForm.addEventListener('submit', async (e) => {
 els.searchInput.addEventListener('input', renderMediaList);
 
 // --- Socket.IO Listeners ---
-socket.on('state:sync', (state) => {
-  applyState(state);
-});
+function bindSocketEvents(sock) {
+  sock.on('state:sync', (state) => {
+    applyState(state);
+  });
 
-socket.on('media:updated', (items) => {
-  mediaItems = items;
-  renderMediaList();
+  sock.on('media:updated', (items) => {
+    mediaItems = items;
+    renderMediaList();
+  });
+}
+
+bindSocketEvents(socket);
+
+els.backendUrlInput.value = BACKEND_URL;
+els.saveBackendBtn.addEventListener('click', () => {
+  const nextUrl = els.backendUrlInput.value.trim().replace(/\/+$/, '');
+  if (!nextUrl) return;
+  localStorage.setItem('aura_backend_url', nextUrl);
+  BACKEND_URL = nextUrl;
+  socket.disconnect();
+  socket = io(BACKEND_URL);
+  bindSocketEvents(socket);
+  loadConfigAndChannels();
+  showToast(`Connected to ${BACKEND_URL}`);
 });
 
 loadConfigAndChannels();
