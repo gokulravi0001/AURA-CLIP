@@ -4,13 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Aura Clips — Discord VC Streamer & Watch Party</title>
+    <link rel="icon" type="image/jpeg" href="/aura-clips-pfp.jpg" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
     <div class="app-shell">
       <header class="topbar">
         <div class="brand">
-          <div class="brand-logo">▶</div>
+          <img src="/aura-clips-pfp.jpg" alt="Aura Clips" class="brand-logo-img" />
           <div>
             <h1>AURA CLIPS</h1>
             <p class="subtitle">Upload Movies &amp; Links • Stream in Discord VC + Synced Watch Party</p>
@@ -20,16 +21,9 @@
         <div class="status-controls">
           <div id="botStatusBadge" class="badge badge-warn">Checking Bot...</div>
           <div class="vc-picker">
-            <input
-              type="url"
-              id="backendUrlInput"
-              placeholder="Backend URL (e.g. http://localhost:3000)"
-              aria-label="Bot Backend Server URL"
-              style="width: 220px"
-            />
-            <button id="saveBackendBtn" class="btn btn-ghost" title="Connect to Bot Backend">Connect</button>
-          </div>
-          <div class="vc-picker">
+            <select id="guildSelect" aria-label="Discord Server">
+              <option value="">Select Server...</option>
+            </select>
             <select id="vcSelect" aria-label="Discord Voice Channel">
               <option value="">Select Voice Channel...</option>
             </select>

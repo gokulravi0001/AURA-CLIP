@@ -59,16 +59,13 @@ code {
   gap: 12px;
 }
 
-.brand-logo {
-  width: 42px;
-  height: 42px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #7c3aed, #ec4899);
-  display: grid;
-  place-items: center;
-  font-weight: 800;
-  font-size: 18px;
-  box-shadow: 0 4px 18px rgba(124, 58, 237, 0.4);
+.brand-logo-img {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2px solid rgba(124, 58, 237, 0.75);
+  box-shadow: 0 4px 18px rgba(124, 58, 237, 0.45);
 }
 
 .brand h1 {
@@ -92,6 +89,7 @@ code {
 
 .vc-picker {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }

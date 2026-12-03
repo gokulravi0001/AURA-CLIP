@@ -2,12 +2,11 @@ const DEFAULT_BACKEND = window.location.hostname.includes('netlify.app')
   ? 'https://aura-clips-bot.onrender.com'
   : window.location.origin;
 
-let BACKEND_URL = (localStorage.getItem('aura_backend_url') || DEFAULT_BACKEND).replace(/\/+$/, '');
+const BACKEND_URL = DEFAULT_BACKEND.replace(/\/+$/, '');
 let socket = null;
 
 const els = {
-  backendUrlInput: document.getElementById('backendUrlInput'),
-  saveBackendBtn: document.getElementById('saveBackendBtn'),
+  guildSelect: document.getElementById('guildSelect'),
   botStatusBadge: document.getElementById('botStatusBadge'),
   setupBanner: document.getElementById('setupBanner'),
   vcSelect: document.getElementById('vcSelect'),
@@ -47,6 +46,7 @@ const els = {
 };
 
 let mediaItems = [];
+let allVoiceChannels = [];
 let currentState = null;
 let selectedFile = null;
 let suppressVideoEvents = false;
@@ -116,18 +116,57 @@ async function refreshStateAndMedia() {
   }
 }
 
+function renderVoiceChannelsForGuild() {
+  const selectedGuildId = els.guildSelect.value;
+  const prevVc = els.vcSelect.value;
+  els.vcSelect.innerHTML = '<option value="">Select Voice Channel...</option>';
+
+  const filtered = selectedGuildId
+    ? allVoiceChannels.filter((ch) => ch.guildId === selectedGuildId)
+    : [];
+
+  for (const ch of filtered) {
+    const opt = document.createElement('option');
+    opt.value = `${ch.guildId}|${ch.channelId}`;
+    opt.textContent = `#${ch.channelName} (${ch.memberCount})`;
+    els.vcSelect.appendChild(opt);
+  }
+
+  if (prevVc && filtered.some((ch) => `${ch.guildId}|${ch.channelId}` === prevVc)) {
+    els.vcSelect.value = prevVc;
+  }
+}
+
 async function refreshVoiceChannels() {
   try {
     const { channels } = await apiFetch('/api/discord/channels');
-    const prev = els.vcSelect.value;
-    els.vcSelect.innerHTML = '<option value="">Select Voice Channel...</option>';
-    for (const ch of channels) {
-      const opt = document.createElement('option');
-      opt.value = `${ch.guildId}|${ch.channelId}`;
-      opt.textContent = `${ch.guildName} — #${ch.channelName} (${ch.memberCount})`;
-      els.vcSelect.appendChild(opt);
+    allVoiceChannels = channels || [];
+
+    const prevGuild = els.guildSelect.value;
+    const guildsMap = new Map();
+    for (const ch of allVoiceChannels) {
+      if (!guildsMap.has(ch.guildId)) {
+        guildsMap.set(ch.guildId, ch.guildName);
+      }
     }
-    if (prev) els.vcSelect.value = prev;
+
+    els.guildSelect.innerHTML = '<option value="">Select Server...</option>';
+    for (const [guildId, guildName] of guildsMap.entries()) {
+      const opt = document.createElement('option');
+      opt.value = guildId;
+      opt.textContent = guildName;
+      els.guildSelect.appendChild(opt);
+    }
+
+    if (prevGuild && guildsMap.has(prevGuild)) {
+      els.guildSelect.value = prevGuild;
+    } else if (currentState?.vc?.guildId && guildsMap.has(currentState.vc.guildId)) {
+      els.guildSelect.value = currentState.vc.guildId;
+    } else if (guildsMap.size === 1) {
+      els.guildSelect.value = [...guildsMap.keys()][0];
+    }
+
+    renderVoiceChannelsForGuild();
   } catch {
     // ignore
   }
@@ -350,6 +389,7 @@ window.removeQueueItem = async (index) => {
 };
 
 // --- Event Listeners ---
+els.guildSelect.addEventListener('change', renderVoiceChannelsForGuild);
 els.refreshVcBtn.addEventListener('click', refreshVoiceChannels);
 
 els.joinVcBtn.addEventListener('click', async () => {
@@ -474,22 +514,98 @@ els.videoFileInput.addEventListener('change', () => {
   }
 });
 
-els.uploadForm.addEventListener('submit', (e) => {
+els.uploadForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (!selectedFile) {
     showToast('Please choose a video file to upload');
     return;
   }
 
-  const formData = new FormData();
-  formData.append('title', els.uploadTitle.value.trim());
-  formData.append('video', selectedFile);
-
-  const xhr = new XMLHttpRequest();
-  xhr.open('POST', `${BACKEND_URL}/api/media/upload`);
+  const file = selectedFile;
+  const title = els.uploadTitle.value.trim();
 
   els.uploadProgressWrap.classList.remove('hidden');
   els.uploadSubmitBtn.disabled = true;
+
+  const resetUploadUi = () => {
+    els.uploadSubmitBtn.disabled = false;
+    els.uploadProgressWrap.classList.add('hidden');
+    els.uploadProgressFill.style.width = '0%';
+  };
+
+  // Use parallel 4 MB chunked upload for files > 4 MB to maximize throughput
+  const CHUNK_SIZE = 4 * 1024 * 1024;
+  if (file.size > CHUNK_SIZE) {
+    try {
+      const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+      const uploadId = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      const startedAt = Date.now();
+      let completedBytes = 0;
+      let nextChunk = 0;
+      const concurrency = Math.min(4, totalChunks);
+
+      const uploadWorker = async () => {
+        while (nextChunk < totalChunks) {
+          const idx = nextChunk;
+          nextChunk += 1;
+          const start = idx * CHUNK_SIZE;
+          const end = Math.min(file.size, start + CHUNK_SIZE);
+          const blob = file.slice(start, end);
+
+          const fd = new FormData();
+          fd.append('uploadId', uploadId);
+          fd.append('chunkIndex', String(idx));
+          fd.append('chunk', blob, file.name);
+
+          await apiFetch('/api/media/upload-chunk', {
+            method: 'POST',
+            body: fd,
+          });
+
+          completedBytes += end - start;
+          const pct = Math.min(99, Math.round((completedBytes / file.size) * 100));
+          const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000);
+          const speedMBs = (completedBytes / (1024 * 1024) / elapsedSec).toFixed(1);
+          els.uploadProgressFill.style.width = `${pct}%`;
+          els.uploadProgressText.textContent = `${pct}% (${speedMBs} MB/s)`;
+        }
+      };
+
+      await Promise.all(Array.from({ length: concurrency }, uploadWorker));
+
+      els.uploadProgressText.textContent = 'Finalizing...';
+      await apiFetch('/api/media/upload-complete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uploadId,
+          totalChunks,
+          originalName: file.name,
+          mimeType: file.type,
+          title,
+          size: file.size,
+        }),
+      });
+
+      resetUploadUi();
+      els.uploadTitle.value = '';
+      els.videoFileInput.value = '';
+      selectedFile = null;
+      els.dropZoneText.innerHTML = 'Drag &amp; drop a movie/video here, or <strong>click to browse</strong>';
+      showToast('Movie/Video uploaded!');
+    } catch (err) {
+      resetUploadUi();
+      showToast(err.message || 'Upload failed');
+    }
+    return;
+  }
+
+  const formData = new FormData();
+  formData.append('title', title);
+  formData.append('video', file);
+
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', `${BACKEND_URL}/api/media/upload`);
 
   xhr.upload.onprogress = (ev) => {
     if (ev.lengthComputable) {
@@ -500,10 +616,7 @@ els.uploadForm.addEventListener('submit', (e) => {
   };
 
   xhr.onload = () => {
-    els.uploadSubmitBtn.disabled = false;
-    els.uploadProgressWrap.classList.add('hidden');
-    els.uploadProgressFill.style.width = '0%';
-
+    resetUploadUi();
     if (xhr.status >= 200 && xhr.status < 300) {
       els.uploadTitle.value = '';
       els.videoFileInput.value = '';
@@ -517,8 +630,7 @@ els.uploadForm.addEventListener('submit', (e) => {
   };
 
   xhr.onerror = () => {
-    els.uploadSubmitBtn.disabled = false;
-    els.uploadProgressWrap.classList.add('hidden');
+    resetUploadUi();
     showToast('Upload error');
   };
 
@@ -588,17 +700,6 @@ function connectSocket(backendUrl) {
   };
   document.head.appendChild(script);
 }
-
-els.backendUrlInput.value = BACKEND_URL;
-els.saveBackendBtn.addEventListener('click', () => {
-  const nextUrl = els.backendUrlInput.value.trim().replace(/\/+$/, '');
-  if (!nextUrl) return;
-  localStorage.setItem('aura_backend_url', nextUrl);
-  BACKEND_URL = nextUrl;
-  connectSocket(BACKEND_URL);
-  loadConfigAndChannels();
-  showToast(`Connected to ${BACKEND_URL}`);
-});
 
 connectSocket(BACKEND_URL);
 loadConfigAndChannels();

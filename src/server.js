@@ -1,3 +1,4 @@
+const fs = require('fs');
 const http = require('http');
 const path = require('path');
 const express = require('express');
@@ -99,6 +100,81 @@ function createServer({ port, publicUrl, botController }) {
   // --- Media Library API ---
   app.get('/api/media', (_req, res) => {
     res.json({ items: store.getAllMedia() });
+  });
+
+  const chunkUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 20 * 1024 * 1024 }, // up to 20 MB per chunk
+  });
+
+  app.post('/api/media/upload-chunk', chunkUpload.single('chunk'), (req, res) => {
+    const { uploadId, chunkIndex } = req.body || {};
+    if (!uploadId || chunkIndex === undefined || !req.file) {
+      return res.status(400).json({ error: 'uploadId, chunkIndex, and chunk are required' });
+    }
+    const safeId = String(uploadId).replace(/[^a-zA-Z0-9_-]/g, '');
+    const idx = Number(chunkIndex);
+    if (!safeId || Number.isNaN(idx) || idx < 0) {
+      return res.status(400).json({ error: 'Invalid chunk parameters' });
+    }
+    const chunkDir = path.join(store.UPLOADS_DIR, '.chunks', safeId);
+    fs.mkdirSync(chunkDir, { recursive: true });
+    fs.writeFileSync(path.join(chunkDir, `${idx}.part`), req.file.buffer);
+    return res.json({ ok: true, chunkIndex: idx });
+  });
+
+  app.post('/api/media/upload-complete', async (req, res) => {
+    const { uploadId, totalChunks, originalName, mimeType, title, size } = req.body || {};
+    const safeId = String(uploadId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    const count = Number(totalChunks);
+    if (!safeId || !originalName || Number.isNaN(count) || count <= 0) {
+      return res.status(400).json({ error: 'Invalid upload completion payload' });
+    }
+
+    const chunkDir = path.join(store.UPLOADS_DIR, '.chunks', safeId);
+    const ext = path.extname(originalName).toLowerCase();
+    const base = path
+      .basename(originalName, ext)
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 60);
+    const finalFilename = `${Date.now()}-${base}${ext}`;
+    const finalPath = path.join(store.UPLOADS_DIR, finalFilename);
+
+    try {
+      const writeStream = fs.createWriteStream(finalPath);
+      for (let i = 0; i < count; i += 1) {
+        const partPath = path.join(chunkDir, `${i}.part`);
+        if (!fs.existsSync(partPath)) {
+          writeStream.destroy();
+          if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath);
+          return res.status(400).json({ error: `Missing chunk ${i}` });
+        }
+        const buf = fs.readFileSync(partPath);
+        if (!writeStream.write(buf)) {
+          await new Promise((resolve) => writeStream.once('drain', resolve));
+        }
+      }
+      await new Promise((resolve, reject) => {
+        writeStream.on('finish', resolve);
+        writeStream.on('error', reject);
+        writeStream.end();
+      });
+
+      fs.rmSync(chunkDir, { recursive: true, force: true });
+
+      const item = store.addUploadedMedia({
+        title: (title || '').trim() || originalName,
+        filename: finalFilename,
+        originalName,
+        mimeType: mimeType || 'video/mp4',
+        size: Number(size) || fs.statSync(finalPath).size,
+      });
+
+      io.emit('media:updated', store.getAllMedia());
+      return res.status(201).json({ item });
+    } catch (err) {
+      return res.status(500).json({ error: err.message || 'Failed to assemble upload' });
+    }
   });
 
   app.post('/api/media/upload', (req, res) => {
