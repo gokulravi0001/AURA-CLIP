@@ -1,5 +1,5 @@
 const DEFAULT_BACKEND = window.location.hostname.includes('netlify.app')
-  ? 'http://localhost:3000'
+  ? 'https://aura-clips-bot.onrender.com'
   : window.location.origin;
 
 let BACKEND_URL = (localStorage.getItem('aura_backend_url') || DEFAULT_BACKEND).replace(/\/+$/, '');
