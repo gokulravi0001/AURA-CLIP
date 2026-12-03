@@ -70,12 +70,13 @@ function addUploadedMedia({ title, filename, originalName, mimeType, size }) {
 
 function addLinkMedia({ title, url }) {
   const list = readMediaList();
+  const id = uuidv4();
   const item = {
-    id: uuidv4(),
+    id,
     title: title || url,
     type: 'link',
     url,
-    streamUrl: url,
+    streamUrl: `/api/stream/${id}`,
     mimeType: guessMimeFromUrl(url),
     size: null,
     addedAt: new Date().toISOString(),

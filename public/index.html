@@ -59,6 +59,12 @@
 
           <div class="video-wrapper">
             <video id="watchVideo" controls playsinline></video>
+            <iframe
+              id="youtubeEmbed"
+              class="youtube-embed hidden"
+              allow="autoplay; encrypted-media; picture-in-picture"
+              allowfullscreen
+            ></iframe>
             <div id="videoPlaceholder" class="video-placeholder">
               <div class="placeholder-icon">🎬</div>
               <p>Select a movie or video link from your library to start the Watch Party &amp; VC stream.</p>
@@ -120,23 +126,23 @@
             </div>
             <form id="linkForm" class="stack-form">
               <label class="field">
-                <span>Title</span>
-                <input type="text" id="linkTitle" placeholder="e.g. Big Buck Bunny" required />
+                <span>Title (optional — auto-detected for YouTube, IG, etc.)</span>
+                <input type="text" id="linkTitle" placeholder="e.g. Movie Trailer or Reel" />
               </label>
               <label class="field">
-                <span>Direct Video / Stream URL</span>
+                <span>Video / Social / Stream URL</span>
                 <input
                   type="url"
                   id="linkUrl"
-                  placeholder="https://example.com/movie.mp4"
+                  placeholder="YouTube, Instagram, TikTok, X, or direct .mp4/.m3u8 link"
                   required
                 />
               </label>
               <p class="muted small">
-                Tip: Direct <code>.mp4</code>, <code>.webm</code>, <code>.mkv</code>, or <code>.m3u8</code> links play
-                both in Discord VC audio and the synced Watch Party video player.
+                Supports YouTube, Instagram Reels/Posts, TikTok, Twitter/X, Twitch, and direct <code>.mp4</code>,
+                <code>.webm</code>, <code>.mkv</code>, or <code>.m3u8</code> links.
               </p>
-              <button type="submit" class="btn btn-primary">Save Video Link</button>
+              <button type="submit" id="linkSubmitBtn" class="btn btn-primary">Save Video Link</button>
             </form>
           </div>
         </section>

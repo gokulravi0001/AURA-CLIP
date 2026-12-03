@@ -25,6 +25,7 @@ const ffmpegPath = require('ffmpeg-static');
 
 const store = require('./store');
 const playerState = require('./playerState');
+const extractor = require('./extractor');
 
 function buildSlashCommands() {
   return [
@@ -103,14 +104,29 @@ function createBot({ token, clientId, guildId, publicUrl }) {
     activeResource = null;
   }
 
-  function startVcStream(media, positionSeconds = 0, autoPause = false) {
+  async function startVcStream(media, positionSeconds = 0, autoPause = false) {
     if (!connection) return;
     if (!ffmpegPath) {
       console.error('[Bot] ffmpeg-static binary not found.');
       return;
     }
 
-    const inputSource = media.type === 'upload' ? store.getLocalFilePath(media) : media.url;
+    let inputSource = media.type === 'upload' ? store.getLocalFilePath(media) : media.url;
+    let httpHeaders = {};
+
+    if (media.type === 'link') {
+      try {
+        const resolved = await extractor.resolveAudioUrl(media.url);
+        if (resolved?.audioUrl) {
+          inputSource = resolved.audioUrl;
+          httpHeaders = resolved.httpHeaders || {};
+        }
+      } catch (err) {
+        console.error('[Bot] Extractor failed for link:', err.message);
+        return;
+      }
+    }
+
     if (!inputSource) {
       console.error('[Bot] Invalid media source for:', media.title);
       return;
@@ -121,6 +137,13 @@ function createBot({ token, clientId, guildId, publicUrl }) {
 
     const args = [];
     if (media.type === 'link') {
+      const headerLines = Object.entries(httpHeaders)
+        .filter(([k, v]) => k && v && k.toLowerCase() !== 'host')
+        .map(([k, v]) => `${k}: ${v}`)
+        .join('\r\n');
+      if (headerLines) {
+        args.push('-headers', `${headerLines}\r\n`);
+      }
       args.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5');
     }
     if (positionSeconds > 0.5) {

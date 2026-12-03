@@ -18,6 +18,7 @@ const els = {
   nowPlayingTitle: document.getElementById('nowPlayingTitle'),
   nowPlayingMeta: document.getElementById('nowPlayingMeta'),
   watchVideo: document.getElementById('watchVideo'),
+  youtubeEmbed: document.getElementById('youtubeEmbed'),
   videoPlaceholder: document.getElementById('videoPlaceholder'),
   playPauseBtn: document.getElementById('playPauseBtn'),
   nextBtn: document.getElementById('nextBtn'),
@@ -238,21 +239,61 @@ function renderQueue() {
     .join('');
 }
 
+function extractYouTubeId(url) {
+  try {
+    const u = new URL(url);
+    if (u.hostname.includes('youtu.be')) {
+      return u.pathname.replace(/^\//, '').split('/')[0] || null;
+    }
+    if (u.hostname.includes('youtube.com')) {
+      if (u.searchParams.get('v')) return u.searchParams.get('v');
+      const parts = u.pathname.split('/').filter(Boolean);
+      if (parts[0] === 'shorts' || parts[0] === 'embed' || parts[0] === 'live') {
+        return parts[1] || null;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 function syncVideoElement(state) {
   const media = state.currentMedia;
   if (!media) {
     els.videoPlaceholder.classList.remove('hidden');
+    els.youtubeEmbed.classList.add('hidden');
+    els.youtubeEmbed.removeAttribute('src');
+    els.watchVideo.classList.remove('hidden');
     els.watchVideo.removeAttribute('src');
+    els.watchVideo.removeAttribute('data-media-id');
     els.watchVideo.load();
     return;
   }
 
   els.videoPlaceholder.classList.add('hidden');
-  const targetSrc = media.streamUrl.startsWith('http') ? media.streamUrl : `${BACKEND_URL}${media.streamUrl}`;
+  els.youtubeEmbed.classList.add('hidden');
+  els.watchVideo.classList.remove('hidden');
+
+  const targetSrc =
+    media.type === 'link'
+      ? `${BACKEND_URL}/api/stream/${media.id}`
+      : media.streamUrl.startsWith('http')
+        ? media.streamUrl
+        : `${BACKEND_URL}${media.streamUrl}`;
 
   suppressVideoEvents = true;
   if (els.watchVideo.getAttribute('data-media-id') !== media.id) {
     els.watchVideo.setAttribute('data-media-id', media.id);
+    els.watchVideo.onerror = () => {
+      const ytId = media.type === 'link' ? extractYouTubeId(media.url) : null;
+      if (ytId) {
+        els.watchVideo.classList.add('hidden');
+        els.youtubeEmbed.classList.remove('hidden');
+        const startSec = Math.floor(state.positionSeconds || 0);
+        els.youtubeEmbed.src = `https://www.youtube.com/embed/${ytId}?autoplay=1&start=${startSec}`;
+      }
+    };
     els.watchVideo.src = targetSrc;
     els.watchVideo.load();
   }
@@ -639,6 +680,8 @@ els.uploadForm.addEventListener('submit', async (e) => {
 
 els.linkForm.addEventListener('submit', async (e) => {
   e.preventDefault();
+  const btn = document.getElementById('linkSubmitBtn');
+  if (btn) btn.disabled = true;
   try {
     await apiFetch('/api/media/link', {
       method: 'POST',
@@ -653,6 +696,8 @@ els.linkForm.addEventListener('submit', async (e) => {
     showToast('Video link added to library!');
   } catch (err) {
     showToast(err.message);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 });
 

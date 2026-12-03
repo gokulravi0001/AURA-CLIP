@@ -1,6 +1,7 @@
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
+const { Readable } = require('stream');
 const express = require('express');
 const cors = require('cors');
 const multer = require('multer');
@@ -8,6 +9,7 @@ const { Server } = require('socket.io');
 
 const store = require('./store');
 const playerState = require('./playerState');
+const extractor = require('./extractor');
 
 const ALLOWED_EXTENSIONS = new Set([
   '.mp4',
@@ -201,8 +203,8 @@ function createServer({ port, publicUrl, botController }) {
     });
   });
 
-  app.post('/api/media/link', (req, res) => {
-    const title = String(req.body?.title || '').trim();
+  app.post('/api/media/link', async (req, res) => {
+    let title = String(req.body?.title || '').trim();
     const url = String(req.body?.url || '').trim();
 
     if (!url) {
@@ -217,6 +219,18 @@ function createServer({ port, publicUrl, botController }) {
       return res.status(400).json({ error: 'Invalid URL format' });
     }
 
+    if (!title) {
+      try {
+        const extracted = await extractor.extractMedia(url);
+        if (extracted?.title) title = extracted.title;
+      } catch {
+        // Fallback to URL if title auto-detection fails (e.g. bot check)
+      }
+    } else {
+      // Warm extraction cache in background
+      extractor.extractMedia(url).catch(() => {});
+    }
+
     const item = store.addLinkMedia({
       title: title || url,
       url,
@@ -224,6 +238,74 @@ function createServer({ port, publicUrl, botController }) {
 
     io.emit('media:updated', store.getAllMedia());
     return res.status(201).json({ item });
+  });
+
+  app.get('/api/stream/:id', async (req, res) => {
+    const item = store.getMediaById(req.params.id);
+    if (!item) {
+      return res.status(404).json({ error: 'Media item not found' });
+    }
+
+    if (item.type === 'upload') {
+      const filePath = store.getLocalFilePath(item);
+      if (!filePath || !fs.existsSync(filePath)) {
+        return res.status(404).json({ error: 'Uploaded file not found on disk' });
+      }
+      return res.sendFile(filePath);
+    }
+
+    try {
+      const { videoUrl, httpHeaders } = await extractor.resolveVideoUrl(item.url);
+      if (!videoUrl) {
+        return res.status(502).json({ error: 'No playable video stream found' });
+      }
+
+      const fetchHeaders = {};
+      if (httpHeaders && typeof httpHeaders === 'object') {
+        for (const [k, v] of Object.entries(httpHeaders)) {
+          if (k && v && k.toLowerCase() !== 'host') {
+            fetchHeaders[k] = v;
+          }
+        }
+      }
+      if (req.headers.range) {
+        fetchHeaders.Range = req.headers.range;
+      }
+
+      const controller = new AbortController();
+      req.on('close', () => controller.abort());
+
+      const upstream = await fetch(videoUrl, {
+        headers: fetchHeaders,
+        signal: controller.signal,
+      });
+
+      if (!upstream.ok && upstream.status !== 206) {
+        return res.status(upstream.status).json({ error: `Upstream returned ${upstream.status}` });
+      }
+
+      res.status(upstream.status);
+      for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+        const val = upstream.headers.get(h);
+        if (val) res.setHeader(h, val);
+      }
+
+      if (!upstream.body) {
+        return res.end();
+      }
+      const nodeStream = Readable.fromWeb(upstream.body);
+      nodeStream.on('error', () => {
+        if (!res.headersSent) res.status(502).end();
+        else res.end();
+      });
+      return nodeStream.pipe(res);
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      console.error('[StreamProxy] Error:', err.message);
+      if (!res.headersSent) {
+        return res.status(502).json({ error: err.message || 'Failed to stream link' });
+      }
+    }
   });
 
   app.delete('/api/media/:id', (req, res) => {
