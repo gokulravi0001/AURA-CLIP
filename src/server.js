@@ -95,6 +95,7 @@ function createServer({ port, publicUrl, botController }) {
   app.get('/api/config', (_req, res) => {
     res.json({
       publicUrl,
+      clientId: process.env.DISCORD_CLIENT_ID || '',
       discordConfigured: Boolean(process.env.DISCORD_TOKEN && process.env.DISCORD_TOKEN !== 'your_discord_bot_token_here'),
     });
   });
@@ -450,10 +451,30 @@ function createServer({ port, publicUrl, botController }) {
     server,
     io,
     start: () =>
-      new Promise((resolve) => {
-        server.listen(port, () => {
-          console.log(`[Web] Aura Clips Watch Party & Upload Portal running at ${publicUrl} (port ${port})`);
-          resolve();
+      new Promise((resolve, reject) => {
+        let currentPort = port;
+        let attempts = 0;
+
+        const onError = (err) => {
+          if (err.code === 'EADDRINUSE' && attempts < 10) {
+            attempts += 1;
+            const prevPort = currentPort;
+            currentPort += 1;
+            console.warn(`[Web] Port ${prevPort} is in use, trying port ${currentPort}...`);
+            server.listen(currentPort);
+            return;
+          }
+          reject(err);
+        };
+
+        server.on('error', onError);
+        server.listen(currentPort, () => {
+          server.removeListener('error', onError);
+          const displayUrl = publicUrl.includes(`:${port}`)
+            ? publicUrl.replace(`:${port}`, `:${currentPort}`)
+            : `http://localhost:${currentPort}`;
+          console.log(`[Web] Aura Clips Watch Party & Upload Portal running at ${displayUrl} (port ${currentPort})`);
+          resolve(currentPort);
         });
       }),
   };

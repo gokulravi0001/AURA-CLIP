@@ -1,9 +1,16 @@
-const DEFAULT_BACKEND = window.location.hostname.includes('netlify.app')
-  ? 'https://aura-clips-bot.onrender.com'
-  : window.location.origin;
+const IS_DISCORD_ACTIVITY =
+  window.location.hostname.endsWith('.discordsays.com') ||
+  new URLSearchParams(window.location.search).has('frame_id');
+
+const DEFAULT_BACKEND = IS_DISCORD_ACTIVITY
+  ? ''
+  : window.location.hostname.includes('netlify.app')
+    ? 'https://aura-clips-bot.onrender.com'
+    : window.location.origin;
 
 const BACKEND_URL = DEFAULT_BACKEND.replace(/\/+$/, '');
 let socket = null;
+let discordSdk = null;
 
 const els = {
   guildSelect: document.getElementById('guildSelect'),
@@ -91,9 +98,30 @@ async function apiFetch(url, options = {}) {
   return data;
 }
 
+async function initDiscordActivity(clientId) {
+  if (!IS_DISCORD_ACTIVITY || discordSdk || !clientId) return;
+  if (!window.DiscordEmbeddedSDK?.DiscordSDK) return;
+  try {
+    discordSdk = new window.DiscordEmbeddedSDK.DiscordSDK(clientId);
+    await discordSdk.ready();
+    if (discordSdk.guildId) {
+      els.guildSelect.value = discordSdk.guildId;
+      renderVoiceChannelsForGuild();
+      if (discordSdk.channelId) {
+        els.vcSelect.value = `${discordSdk.guildId}|${discordSdk.channelId}`;
+      }
+    }
+    showToast('Connected inside Discord Activity!');
+  } catch (err) {
+    console.warn('Discord Activity SDK init failed:', err);
+  }
+}
+
 async function loadConfigAndChannels() {
+  let clientId = '';
   try {
     const cfg = await apiFetch('/api/config');
+    clientId = cfg.clientId || '';
     if (!cfg.discordConfigured) {
       els.setupBanner.classList.remove('hidden');
     } else {
@@ -105,6 +133,7 @@ async function loadConfigAndChannels() {
     console.warn('Config fetch failed:', err);
   }
   await Promise.all([refreshVoiceChannels(), refreshStateAndMedia()]);
+  await initDiscordActivity(clientId);
 }
 
 async function refreshStateAndMedia() {
