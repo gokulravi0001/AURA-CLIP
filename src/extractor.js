@@ -63,12 +63,23 @@ async function extractMedia(url) {
     return cached.data;
   }
 
-  const info = await ytdlp(cleanUrl, {
-    dumpSingleJson: true,
-    noWarnings: true,
-    noCheckCertificates: true,
-    noPlaylist: true,
-  });
+  let info;
+  try {
+    info = await ytdlp(cleanUrl, {
+      dumpSingleJson: true,
+      noWarnings: true,
+      noCheckCertificates: true,
+      noPlaylist: true,
+      extractorArgs: 'youtube:player_client=android,ios,tv_embedded',
+    });
+  } catch (firstErr) {
+    info = await ytdlp(cleanUrl, {
+      dumpSingleJson: true,
+      noWarnings: true,
+      noCheckCertificates: true,
+      noPlaylist: true,
+    });
+  }
 
   const picked = pickBestFormats(info);
   if (!picked.videoUrl && !picked.audioUrl) {
