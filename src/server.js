@@ -149,10 +149,12 @@ function createServer({ port, publicUrl, botController }) {
           if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath);
           return res.status(400).json({ error: `Missing chunk ${i}` });
         }
-        const buf = fs.readFileSync(partPath);
-        if (!writeStream.write(buf)) {
-          await new Promise((resolve) => writeStream.once('drain', resolve));
-        }
+        await new Promise((resolve, reject) => {
+          const readStream = fs.createReadStream(partPath);
+          readStream.on('error', reject);
+          readStream.on('end', resolve);
+          readStream.pipe(writeStream, { end: false });
+        });
       }
       await new Promise((resolve, reject) => {
         writeStream.on('finish', resolve);

@@ -533,8 +533,8 @@ els.uploadForm.addEventListener('submit', async (e) => {
     els.uploadProgressFill.style.width = '0%';
   };
 
-  // Use parallel 4 MB chunked upload for files > 4 MB to maximize throughput
-  const CHUNK_SIZE = 4 * 1024 * 1024;
+  // Use parallel 8 MB chunked upload (6 concurrent streams) for files > 8 MB to maximize throughput
+  const CHUNK_SIZE = 8 * 1024 * 1024;
   if (file.size > CHUNK_SIZE) {
     try {
       const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
@@ -542,7 +542,7 @@ els.uploadForm.addEventListener('submit', async (e) => {
       const startedAt = Date.now();
       let completedBytes = 0;
       let nextChunk = 0;
-      const concurrency = Math.min(4, totalChunks);
+      const concurrency = Math.min(6, totalChunks);
 
       const uploadWorker = async () => {
         while (nextChunk < totalChunks) {
