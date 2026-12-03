@@ -3,7 +3,7 @@ const DEFAULT_BACKEND = window.location.hostname.includes('netlify.app')
   : window.location.origin;
 
 let BACKEND_URL = (localStorage.getItem('aura_backend_url') || DEFAULT_BACKEND).replace(/\/+$/, '');
-let socket = io(BACKEND_URL);
+let socket = null;
 
 const els = {
   backendUrlInput: document.getElementById('backendUrlInput'),
@@ -98,10 +98,22 @@ async function loadConfigAndChannels() {
     } else {
       els.setupBanner.classList.add('hidden');
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    els.botStatusBadge.textContent = 'Backend Unreachable';
+    els.botStatusBadge.className = 'badge badge-warn';
+    console.warn('Config fetch failed:', err);
   }
-  await refreshVoiceChannels();
+  await Promise.all([refreshVoiceChannels(), refreshStateAndMedia()]);
+}
+
+async function refreshStateAndMedia() {
+  try {
+    const [state, mediaRes] = await Promise.all([apiFetch('/api/state'), apiFetch('/api/media')]);
+    mediaItems = mediaRes.items || [];
+    applyState(state);
+  } catch (err) {
+    console.warn('State/Media fetch failed:', err);
+  }
 }
 
 async function refreshVoiceChannels() {
@@ -364,13 +376,37 @@ els.leaveVcBtn.addEventListener('click', async () => {
   showToast('Bot left Voice Channel');
 });
 
+function emitPlayer(event, payload) {
+  if (socket && socket.connected) {
+    socket.emit(event, payload);
+    return;
+  }
+  const restMap = {
+    'player:pause': ['/api/player/pause', 'POST'],
+    'player:resume': ['/api/player/resume', 'POST'],
+    'player:next': ['/api/player/next', 'POST'],
+    'player:stop': ['/api/player/stop', 'POST'],
+    'player:seek': ['/api/player/seek', 'POST'],
+  };
+  const entry = restMap[event];
+  if (entry) {
+    apiFetch(entry[0], {
+      method: entry[1],
+      headers: { 'Content-Type': 'application/json' },
+      body: payload ? JSON.stringify(payload) : undefined,
+    })
+      .then((res) => res.state && applyState(res.state))
+      .catch((err) => showToast(err.message));
+  }
+}
+
 els.playPauseBtn.addEventListener('click', () => {
   if (!currentState?.currentMedia) return;
-  socket.emit(currentState.isPlaying ? 'player:pause' : 'player:resume');
+  emitPlayer(currentState.isPlaying ? 'player:pause' : 'player:resume');
 });
 
-els.nextBtn.addEventListener('click', () => socket.emit('player:next'));
-els.stopBtn.addEventListener('click', () => socket.emit('player:stop'));
+els.nextBtn.addEventListener('click', () => emitPlayer('player:next'));
+els.stopBtn.addEventListener('click', () => emitPlayer('player:stop'));
 
 els.syncBtn.addEventListener('click', async () => {
   const state = await apiFetch('/api/state');
@@ -393,20 +429,20 @@ els.vcVolumeSlider.addEventListener('input', async () => {
 // Sync native video element controls (seek, play, pause) back to server
 els.watchVideo.addEventListener('seeked', () => {
   if (suppressVideoEvents || !currentState?.currentMedia) return;
-  socket.emit('player:seek', { seconds: els.watchVideo.currentTime });
+  emitPlayer('player:seek', { seconds: els.watchVideo.currentTime });
 });
 
 els.watchVideo.addEventListener('pause', () => {
   if (suppressVideoEvents || !currentState?.currentMedia) return;
   if (currentState.isPlaying) {
-    socket.emit('player:pause');
+    emitPlayer('player:pause');
   }
 });
 
 els.watchVideo.addEventListener('play', () => {
   if (suppressVideoEvents || !currentState?.currentMedia) return;
   if (!currentState.isPlaying) {
-    socket.emit('player:resume');
+    emitPlayer('player:resume');
   }
 });
 
@@ -522,7 +558,36 @@ function bindSocketEvents(sock) {
   });
 }
 
-bindSocketEvents(socket);
+function connectSocket(backendUrl) {
+  if (socket) {
+    try {
+      socket.disconnect();
+    } catch {
+      // ignore
+    }
+    socket = null;
+  }
+
+  const start = () => {
+    if (typeof window.io === 'function') {
+      socket = window.io(backendUrl);
+      bindSocketEvents(socket);
+    }
+  };
+
+  if (typeof window.io === 'function') {
+    start();
+    return;
+  }
+
+  const script = document.createElement('script');
+  script.src = `${backendUrl}/socket.io/socket.io.js`;
+  script.onload = start;
+  script.onerror = () => {
+    console.warn('Socket.IO script failed to load; using REST fallback.');
+  };
+  document.head.appendChild(script);
+}
 
 els.backendUrlInput.value = BACKEND_URL;
 els.saveBackendBtn.addEventListener('click', () => {
@@ -530,11 +595,10 @@ els.saveBackendBtn.addEventListener('click', () => {
   if (!nextUrl) return;
   localStorage.setItem('aura_backend_url', nextUrl);
   BACKEND_URL = nextUrl;
-  socket.disconnect();
-  socket = io(BACKEND_URL);
-  bindSocketEvents(socket);
+  connectSocket(BACKEND_URL);
   loadConfigAndChannels();
   showToast(`Connected to ${BACKEND_URL}`);
 });
 
+connectSocket(BACKEND_URL);
 loadConfigAndChannels();
